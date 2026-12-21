@@ -136,7 +136,11 @@
   P.mode = function (m) { this.blend = m || 'normal'; return this; };
   P.clear = function (c) {
     var k = rgba(c === undefined ? '#000000' : c), d = this.data;
-    for (var i = 0; i < d.length; i += 4) { d[i] = k[0]; d[i + 1] = k[1]; d[i + 2] = k[2]; d[i + 3] = k[3]; }
+    if (!k[0] && !k[1] && !k[2] && !k[3]) { d.fill(0); return this; }
+    /* ghi 1 từ 32-bit cho mỗi điểm ảnh (little-endian: A B G R) -> nhanh hơn ~4 lần */
+    var u = this._u32;
+    if (!u || u.buffer !== d.buffer) u = this._u32 = new Uint32Array(d.buffer, d.byteOffset, d.length >> 2);
+    u.fill(((k[3] << 24) | (k[2] << 16) | (k[1] << 8) | k[0]) >>> 0);
     return this;
   };
   P.get = function (x, y) {
@@ -712,15 +716,18 @@
     var inited = false;
     return {
       meta: meta,
-      /* trả về Uint8ClampedArray RGBA (bản sao) của khung f */
-      frame: function (f) {
+      /* Vẽ khung f và trả về Uint8ClampedArray RGBA. Nếu truyền target (đúng kích thước) thì vẽ thẳng vào đó,
+       * không cấp phát/copy thêm (app dùng ImageData.data làm target để putImageData không tốn thêm bộ nhớ). */
+      frame: function (f, target) {
+        var n = g.W * g.H * 4;
+        g.data = (target && target.length === n) ? target : new Uint8ClampedArray(n);
         g.f = f; g.t = f / meta.frames; g.sec = f / meta.fps;
         g.ox = 0; g.oy = 0; g.blend = 'normal';
         frameRand = mulberry32(1000 + f * 31);
         g.clear(meta.bg === 'transparent' ? [0, 0, 0, 0] : meta.bg);
         if (!inited) { inited = true; if (res.setup) res.setup(g); }
         res.draw(g, g.t, f);
-        return new Uint8ClampedArray(g.data);
+        return g.data;
       }
     };
   }

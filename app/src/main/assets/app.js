@@ -6,13 +6,21 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var cv = $('cv'), ctx = cv.getContext('2d');
-  var scene = null, frames = [], meta = null, curFrame = 0, playing = false, lastErr = '';
-  var playT0 = 0, rafId = 0, busy = false;
+  var scene = null, frames = [], imgs = [], meta = null, curFrame = 0, playing = false, lastErr = '';
+  var playT0 = 0, rafId = 0, busy = false, runId = 0, rendering = false;
+  var segSw = null, tabSw = null, TABS = ['code', 'export', 'projects'], STYLES = ['auto', 'pixel', 'smooth'];
 
   /* ---------- tiện ích ---------- */
   function say(text, cls) { var m = $('msg'); m.textContent = text; m.className = cls || ''; }
   function progress(p) { $('barFill').style.width = Math.round(Math.max(0, Math.min(1, p)) * 100) + '%'; }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms || 0); }); }
+  /* nhường luồng cho giao diện gần như tức thì (MessageChannel không bị kẹp ≥4ms như setTimeout) */
+  var yieldNow = (function () {
+    if (typeof MessageChannel === 'undefined') return function () { return sleep(0); };
+    var ch = new MessageChannel(), q = [];
+    ch.port1.onmessage = function () { var f = q.shift(); if (f) f(); };
+    return function () { return new Promise(function (r) { q.push(r); ch.port2.postMessage(0); }); };
+  })();
   function safeGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function safeSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
   function copyText(t) {
@@ -75,7 +83,7 @@
   function showFrame(i) {
     if (!frames.length) return;
     curFrame = i % frames.length;
-    putFrame(ctx, frames[curFrame], meta.ow, meta.oh, 0, 0);
+    ctx.putImageData(imgs[curFrame], 0, 0);
   }
   function loop(now) {
     if (!playing) return;
@@ -87,32 +95,45 @@
   function play() { if (!frames.length) return; playing = true; syncPlayBtn(); playT0 = performance.now() - curFrame / meta.fps * 1000; cancelAnimationFrame(rafId); rafId = requestAnimationFrame(loop); }
   function pause() { playing = false; cancelAnimationFrame(rafId); syncPlayBtn(); }
 
+  /* Render theo lát thời gian ~11ms: khung 0 hiện ngay, phát luôn khi mới có vài khung, phần còn lại render nền.
+   * Bấm Render lần nữa giữa chừng sẽ huỷ lượt cũ và chạy lại ngay. */
   async function doRender() {
     if (busy) return;
-    busy = true; pause(); $('btnRender').disabled = true; lastErr = '';
+    var id = ++runId; rendering = true; pause(); lastErr = '';
     try {
-      say('Đang biên dịch code...'); progress(0);
+      say('Đang chạy code...'); progress(0);
       scene = PX.compile($('code').value, overrides());
-      meta = scene.meta; frames = [];
+      meta = scene.meta; frames = []; imgs = []; curFrame = 0;
       cv.width = meta.ow; cv.height = meta.oh; cv.className = meta.smooth ? 'smooth' : ''; fitCanvas();
       $('chipInfo').textContent = meta.w + '×' + meta.h + (meta.smooth ? ' · Mượt ×' + meta.k : ' · Pixel ×' + meta.scale) + ' · ' + meta.frames + ' khung · ' + meta.fps + 'fps';
-      var t0 = performance.now();
-      for (var f = 0; f < meta.frames; f++) {
-        frames.push(scene.frame(f));
-        if (f % 3 === 2) { progress((f + 1) / meta.frames); say('Đang render ' + (f + 1) + '/' + meta.frames + '...'); await sleep(0); }
+      var t0 = performance.now(), slice = performance.now(), started = false, total = meta.frames;
+      for (var f = 0; f < total; f++) {
+        var im = ctx.createImageData(meta.ow, meta.oh);
+        scene.frame(f, im.data);              /* vẽ thẳng vào ImageData: không copy */
+        frames.push(im.data); imgs.push(im);
+        if (f === 0) { showFrame(0); }
+        if (!started && (f >= 2 || f === total - 1)) { started = true; play(); }
+        var now = performance.now();
+        if (now - slice > 11) {
+          progress((f + 1) / total);
+          if (f % 8 === 0) say('Đang render ' + (f + 1) + '/' + total + '...');
+          await yieldNow(); slice = performance.now();
+          if (id !== runId) return;           /* bị huỷ bởi lần Render mới */
+        }
       }
-      progress(1); curFrame = 0; showFrame(0); play();
+      progress(1); if (!started) play();
       say('Xong: ' + meta.w + '×' + meta.h + (meta.smooth ? ' (mượt, ảnh thật ' + meta.ow + '×' + meta.oh + ')' : ' (pixel, phóng ×' + meta.scale + ')') + ', ' + meta.frames + ' khung @' + meta.fps + 'fps · ' + Math.round(performance.now() - t0) + ' ms' + (meta.note ? '\n' + meta.note : ''), 'ok');
     } catch (e) {
+      if (id !== runId) return;
       lastErr = (e && e.message) ? e.message : String(e);
       say('LỖI: ' + lastErr + '\n(Chạm vào đây để copy lỗi, dán lại cho AI sửa)', 'err');
-      frames = [];
+      frames = []; imgs = [];
     }
-    busy = false; $('btnRender').disabled = false;
+    if (id === runId) rendering = false;
   }
 
   /* ---------- xuất ---------- */
-  function need() { if (!frames.length) { say('Hãy Render trước đã.', 'err'); return false; } return true; }
+  function need() { if (rendering) { say('Đang render, đợi xong rồi xuất nhé.', 'err'); return false; } if (!frames.length) { say('Hãy Render trước đã.', 'err'); return false; } return true; }
   function scaledCanvas(i, s) {
     var small = document.createElement('canvas'); small.width = meta.ow; small.height = meta.oh;
     putFrame(small.getContext('2d'), frames[i], meta.ow, meta.oh, 0, 0);
@@ -124,7 +145,7 @@
   function canvasPng(c) { return new Promise(function (res) { c.toBlob(res, 'image/png'); }).then(blobToBytes); }
 
   async function doExport() {
-    if (busy || !need()) return;
+    if (busy || rendering || !need()) return;
     busy = true; $('btnExport').disabled = true;
     var fmt = $('selFmt').value, base = cleanName($('inName').value), where;
     try {
@@ -201,9 +222,9 @@
       var nb = document.createElement('b'); nb.textContent = p.name;
       var ns = document.createElement('small'); ns.textContent = new Date(p.ts).toLocaleDateString('vi-VN') + ' · ' + ((p.code || '').length) + ' ký tự';
       sp.appendChild(nb); sp.appendChild(ns);
-      var o = document.createElement('button'); o.className = 'btn tint sm'; o.textContent = 'Mở';
+      var o = document.createElement('button'); o.className = 'btn tint sm pz'; o.textContent = 'Mở';
       o.onclick = function () { $('code').value = p.code; $('inName').value = p.name; safeSet('px_code', p.code); showTab('code'); say('Đã mở "' + p.name + '". Bấm Render.'); window.scrollTo(0, 0); };
-      var x = document.createElement('button'); x.className = 'btn danger sm'; x.textContent = 'Xoá';
+      var x = document.createElement('button'); x.className = 'btn danger sm pz'; x.textContent = 'Xoá';
       x.onclick = function () { if (confirm('Xoá "' + p.name + '"?')) { var l = loadProjects(); l.splice(i, 1); safeSet('px_projects', JSON.stringify(l)); drawProjects(); } };
       d.appendChild(sp); d.appendChild(o); d.appendChild(x); box.appendChild(d);
     });
@@ -237,27 +258,28 @@
 
   /* ---------- tab + kiểu vẽ ---------- */
   function showTab(name) {
-    var tabs = document.querySelectorAll('.tab'), btns = document.querySelectorAll('.tabbar button'), i;
+    var tabs = document.querySelectorAll('.tab'), i;
     for (i = 0; i < tabs.length; i++) tabs[i].classList.toggle('on', tabs[i].id === 'tab-' + name);
-    for (i = 0; i < btns.length; i++) btns[i].classList.toggle('on', btns[i].getAttribute('data-tab') === name);
+    if (tabSw) tabSw.set(TABS.indexOf(name));
     safeSet('px_tab', name);
   }
   function setStyle(v) {
     styleMode = v;
-    var b = document.querySelectorAll('#segStyle button');
-    for (var i = 0; i < b.length; i++) b[i].classList.toggle('on', b[i].getAttribute('data-v') === v);
+    if (segSw) segSw.set(STYLES.indexOf(v));
     safeSet('px_style', v);
   }
 
   /* ---------- khởi tạo ---------- */
   function init() {
     $('ver').textContent = NATIVE ? 'Build ' + NATIVE.version() : 'Bản web';
-    var tb = document.querySelectorAll('.tabbar button');
-    for (var ti = 0; ti < tb.length; ti++) tb[ti].onclick = (function (b) { return function () { showTab(b.getAttribute('data-tab')); window.scrollTo(0, 0); }; })(tb[ti]);
-    var sb = document.querySelectorAll('#segStyle button');
-    for (var si = 0; si < sb.length; si++) sb[si].onclick = (function (b) { return function () { setStyle(b.getAttribute('data-v')); }; })(sb[si]);
-    setStyle(safeGet('px_style') || 'auto');
-    showTab(safeGet('px_tab') || 'code');
+    Glass.pressZoom();
+    var st0 = Math.max(0, STYLES.indexOf(safeGet('px_style') || 'auto')), tb0 = Math.max(0, TABS.indexOf(safeGet('px_tab') || 'code'));
+    segSw = Glass.switcher($('segStyle'), { item: 'button', zoom: 1.12, index: st0,
+      onChange: function (i) { setStyle(STYLES[i]); } });
+    tabSw = Glass.switcher(document.querySelector('.tabbar .in'), { item: 'button', host: document.querySelector('.tabbar'), zoom: 1.16, index: tb0,
+      onChange: function (i) { showTab(TABS[i]); window.scrollTo(0, 0); } });
+    setStyle(STYLES[st0]);
+    showTab(TABS[tb0]);
     syncPlayBtn();
     var sel = $('selSample');
     (window.SAMPLES || []).forEach(function (s, i) { var o = document.createElement('option'); o.value = i; o.textContent = s.name; sel.appendChild(o); });
@@ -266,7 +288,7 @@
     var timer; $('code').addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(function () { safeSet('px_code', $('code').value); }, 400); });
     $('btnRender').onclick = doRender;
     $('btnExport').onclick = doExport;
-    $('btnPlay').onclick = function () { if (!frames.length) return; playing ? pause() : play(); };
+    Glass.fab($('btnPlay'), function () { if (!frames.length) return; playing ? pause() : play(); });
     $('btnClear').onclick = function () { if ($('code').value && !confirm('Xoá toàn bộ code trong ô?')) return; $('code').value = ''; safeSet('px_code', ''); };
     $('btnPaste').onclick = function () {
       var t = NATIVE && NATIVE.paste ? NATIVE.paste() : '';
