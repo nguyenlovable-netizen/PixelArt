@@ -18,7 +18,7 @@
   html{background:var(--bg)}
   body{margin:0;color:var(--tx);font:16px/1.4 var(--font);letter-spacing:-.011em;-webkit-font-smoothing:antialiased;
     background:radial-gradient(120% 55% at 50% -8%,#1d1736 0%,#0a0814 45%,#000 80%) fixed;min-height:100vh}
-  #app{max-width:720px;margin:0 auto;padding:18px 16px calc(112px + var(--safe-b))}
+  #app{max-width:720px;margin:0 auto;padding:18px 16px calc(120px + var(--safe-b))}
   button,select,input,textarea{font:inherit;color:inherit;letter-spacing:inherit}
   button{border:0;background:none;padding:0;cursor:pointer}
 
@@ -108,17 +108,20 @@
   .proj .nm small{color:var(--tx3);font-size:12.5px}
   .empty{padding:26px 16px;text-align:center;color:var(--tx3);font-size:14px}
 
-  /* ---- thanh tab dưới ---- */
-  .tabbar{position:fixed;left:0;right:0;bottom:0;z-index:10;display:flex;justify-content:center;gap:0;padding:8px 14px calc(8px + var(--safe-b));
-    background:rgba(18,18,22,.74);-webkit-backdrop-filter:blur(30px) saturate(190%);backdrop-filter:blur(30px) saturate(190%);border-top:.5px solid var(--sep)}
-  .tabbar .in{display:flex;width:100%;max-width:520px}
-  .tabbar button{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;padding:4px 0;color:var(--tx3);font-size:10.5px;font-weight:500;transition:color .2s}
-  .tabbar button svg{width:26px;height:26px}
-  .tabbar button.on{color:var(--blue2)}
-  .tabbar button:active svg{transform:scale(.9)}
+  /* ---- thanh tab dưới: viên thuốc nổi, bo tròn kiểu iPhone ---- */
+  .tabbar{position:fixed;left:50%;bottom:calc(14px + var(--safe-b));transform:translateX(-50%);z-index:10;width:calc(100% - 40px);max-width:420px;
+    display:flex;padding:6px;border-radius:999px;
+    background:rgba(34,34,40,.72);-webkit-backdrop-filter:blur(30px) saturate(190%);backdrop-filter:blur(30px) saturate(190%);
+    box-shadow:0 0 0 .5px rgba(255,255,255,.14),0 16px 40px -8px rgba(0,0,0,.75),inset 0 1px 0 rgba(255,255,255,.08)}
+  .tabbar .in{display:flex;width:100%;gap:4px}
+  .tabbar button{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;height:56px;border-radius:999px;
+    color:var(--tx2);font-size:10.5px;font-weight:600;transition:color .2s,background .25s,transform .15s}
+  .tabbar button svg{width:24px;height:24px}
+  .tabbar button.on{color:var(--blue2);background:rgba(120,120,128,.28)}
+  .tabbar button:active{transform:scale(.95)}
 
   /* ---- thông báo cập nhật ---- */
-  #upd{position:fixed;left:14px;right:14px;bottom:calc(84px + var(--safe-b));z-index:20;display:none;border-radius:20px;padding:14px 16px;
+  #upd{position:fixed;left:14px;right:14px;bottom:calc(96px + var(--safe-b));z-index:20;display:none;border-radius:20px;padding:14px 16px;
     background:rgba(34,38,64,.78);-webkit-backdrop-filter:blur(28px) saturate(180%);backdrop-filter:blur(28px) saturate(180%);
     box-shadow:0 0 0 .5px rgba(120,150,255,.4),0 20px 50px -10px rgba(0,0,0,.7);max-width:692px;margin:0 auto}
   #upd b{display:block;font-size:15px;margin-bottom:2px}
