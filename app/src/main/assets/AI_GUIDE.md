@@ -19,6 +19,7 @@ function draw(g, t, f) {
 ```
 
 - `meta` đặt kích thước **logic** w×h (pixel thật), fps, số khung, `scale` = phóng to khi xuất (nearest-neighbor, giữ pixel nét), `bg` = màu nền (hoặc `'transparent'`).
+- **Hai kiểu vẽ** (chọn bằng `meta`): mặc định là **PIXEL** (nét răng cưa, dither, bậc màu). Thêm `smooth: true` vào `meta({...})` để vẽ **MƯỢT** như app vẽ thường (khử răng cưa, gradient/glow liên tục, đường cong trơn). Xem mục 11. Người dùng cũng có thể ép kiểu bằng nút “Pixel nét / Mượt” trong app, nên code nào cũng phải chạy tốt ở cả hai kiểu.
 - Khuyên dùng: 64–160 px mỗi cạnh. Chi tiết "thật" đến từ **bảng màu có nhiều tông, ánh sáng, bóng đổ, dither**, không phải từ việc tăng độ phân giải. Tối đa 512×512, 600 khung.
 - Thời lượng = frames / fps. Muốn **lặp mượt**: mọi chuyển động phải là hàm tuần hoàn của `t` (dùng `Math.sin(t * TAU * k)` với k nguyên, hoặc cuộn đúng bằng 1 vòng).
 
@@ -172,7 +173,19 @@ function draw(g, t) {
 ## 10. Khi người dùng dán lỗi
 App hiển thị lỗi dạng `LỖI: ... is not a function` hoặc thông báo thiếu `draw`. Hãy sửa và trả lại **toàn bộ file code mới** (không chỉ đoạn sửa). Các lỗi hay gặp: dùng tên lệnh không có trong bảng ở mục 4, quên khai báo biến, màu sai định dạng, vẽ tích luỹ giữa các khung.
 
-## 11. Cách bạn trả lời
+## 11. Chế độ MƯỢT (`smooth: true`)
+```js
+meta({ w: 192, h: 192, fps: 24, frames: 96, scale: 3, bg: '#0b0b14', smooth: true });
+```
+- Toạ độ vẫn là w×h logic, nhưng ảnh thật được vẽ ở độ phân giải **w×scale × h×scale** (ví dụ 192×3 = 576 px), nên đường nét sắc, cong, không răng cưa.
+- Mọi lệnh `g.*` giữ nguyên tên/ý nghĩa. Khác biệt: `grad` thành gradient liên tục (bỏ dither; muốn bậc rõ thì truyền `{dither:false, levels:n}`), `glow` mượt (bỏ `số_bậc`), `dither()` thành lớp phủ trong suốt theo mật độ, `tube` có khối tròn trơn, `poly/ellipse/circle/line/ring` đều khử răng cưa, toạ độ thập phân vẽ chính xác (không làm tròn).
+- `g.sprite` vẫn là khối vuông (nét pixel) — hợp để trộn icon pixel trong cảnh mượt.
+- Trong chế độ mượt hãy dùng độ dày/bán kính thập phân (vd `g.line(...,c,1.5)`, `g.circle(x,y,3.4,c)`), và có thể tăng `fps` 24–30 cho chuyển động trơn hơn.
+- Bộ nhớ: mỗi khung = (w·scale)×(h·scale)×4 byte. Giữ tổng < 200 MB (vd 256×256, scale 2, 96 khung là ổn). App tự hạ `scale` nếu quá nặng.
+- Xuất: cảnh mượt nên xuất **Video** hoặc **PNG**; GIF chỉ có 256 màu nên gradient sẽ hơi lốm đốm.
+- Muốn giữ phong cách pixel thì KHÔNG đặt `smooth`. Muốn lai: để pixel và dùng `g.sprite`/`g.px` cho chi tiết.
+
+## 12. Cách bạn trả lời
 - Nếu mô tả mơ hồ, tự chọn hướng hợp lý và làm luôn (không hỏi lại quá 1 câu).
 - Nêu ngắn gọn (sau khối code) cách chỉnh nhanh: ví dụ "đổi `len` để lửa dài hơn, đổi `frames` để dài hơn".
 - Muốn cảnh phức tạp hơn (nhiều rồng, đại cảnh): tăng `w/h` lên 160–256 và `scale` giảm còn 3–4.

@@ -118,15 +118,21 @@
   var spriteCache = new Map();
 
   /* ---------- Gfx: bộ đệm RGBA w*h + các lệnh vẽ ---------- */
-  function Gfx(w, h) {
+  /* w,h = kích thước LOGIC (toạ độ người viết code dùng).
+   * Chế độ pixel: k=1, sm=false (mỗi ô logic = 1 điểm ảnh, xuất ra rồi phóng nearest).
+   * Chế độ mượt (smooth): sm=true, vẽ thẳng ở độ phân giải w*k × h*k, có khử răng cưa (anti-alias),
+   * gradient liên tục, glow mượt... như vẽ trong app vẽ thường. */
+  function Gfx(w, h, k, sm) {
     this.w = w; this.h = h;
-    this.data = new Uint8ClampedArray(w * h * 4);
+    this.k = k || 1; this.sm = !!sm;
+    this.W = w * this.k; this.H = h * this.k;
+    this.data = new Uint8ClampedArray(this.W * this.H * 4);
     this.ox = 0; this.oy = 0; this.blend = 'normal';
     this.f = 0; this.t = 0; this.sec = 0; this.fps = 12; this.frames = 1; this.duration = 1;
   }
   var P = Gfx.prototype;
 
-  P.cam = function (x, y) { this.ox = Math.round(x || 0); this.oy = Math.round(y || 0); return this; };
+  P.cam = function (x, y) { this.ox = this.sm ? (x || 0) : Math.round(x || 0); this.oy = this.sm ? (y || 0) : Math.round(y || 0); return this; };
   P.mode = function (m) { this.blend = m || 'normal'; return this; };
   P.clear = function (c) {
     var k = rgba(c === undefined ? '#000000' : c), d = this.data;
@@ -134,10 +140,32 @@
     return this;
   };
   P.get = function (x, y) {
-    x = Math.floor(x); y = Math.floor(y);
-    if (x < 0 || y < 0 || x >= this.w || y >= this.h) return [0, 0, 0, 0];
-    var i = (y * this.w + x) * 4, d = this.data;
+    x = Math.floor(x * this.k); y = Math.floor(y * this.k);
+    if (x < 0 || y < 0 || x >= this.W || y >= this.H) return [0, 0, 0, 0];
+    var i = (y * this.W + x) * 4, d = this.data;
     return [d[i], d[i + 1], d[i + 2], d[i + 3]];
+  };
+  /* ghi 1 điểm ảnh THIẾT BỊ (số nguyên, đã nhân k, đã cộng cam) với alpha a (0..255) - dùng cho chế độ mượt */
+  P._q = function (x, y, r, g, b, a) {
+    if (x < 0 || y < 0 || x >= this.W || y >= this.H || !(a > 0)) return;
+    var i = (y * this.W + x) * 4, d = this.data, bl = this.blend, k = a / 255;
+    if (bl === 'normal') {
+      if (a >= 254.5) { d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = 255; return; }
+      var da = d[i + 3] / 255, oa = k + da * (1 - k);
+      if (oa <= 0) return;
+      d[i] = (r * k + d[i] * da * (1 - k)) / oa;
+      d[i + 1] = (g * k + d[i + 1] * da * (1 - k)) / oa;
+      d[i + 2] = (b * k + d[i + 2] * da * (1 - k)) / oa;
+      d[i + 3] = oa * 255;
+    } else if (bl === 'add') {
+      d[i] += r * k; d[i + 1] += g * k; d[i + 2] += b * k; if (d[i + 3] < a) d[i + 3] = a;
+    } else if (bl === 'multiply') {
+      d[i] *= 1 + (r / 255 - 1) * k; d[i + 1] *= 1 + (g / 255 - 1) * k; d[i + 2] *= 1 + (b / 255 - 1) * k;
+    } else if (bl === 'screen') {
+      d[i] = 255 - (255 - d[i]) * (255 - r * k) / 255;
+      d[i + 1] = 255 - (255 - d[i + 1]) * (255 - g * k) / 255;
+      d[i + 2] = 255 - (255 - d[i + 2]) * (255 - b * k) / 255;
+    }
   };
   /* điểm ảnh cơ bản: c = [r,g,b,a] đã parse */
   P._p = function (x, y, c) {
@@ -164,8 +192,12 @@
       d[i + 2] = 255 - (255 - d[i + 2]) * (255 - c[2] * k) / 255;
     }
   };
-  P.px = function (x, y, c) { this._p(x, y, rgba(c)); return this; };
+  P.px = function (x, y, c) {
+    if (this.sm) { this._sdisc(x + 0.5, y + 0.5, 0.62, rgba(c)); return this; }
+    this._p(x, y, rgba(c)); return this;
+  };
   P.rect = function (x, y, w, h, c) {
+    if (this.sm) return this._srect(x, y, w, h, rgba(c));
     c = rgba(c); x = Math.floor(x); y = Math.floor(y);
     for (var j = 0; j < h; j++) for (var i = 0; i < w; i++) this._p(x + i, y + j, c);
     return this;
@@ -175,6 +207,7 @@
     this.rect(x, y, 1, h, c); this.rect(x + w - 1, y, 1, h, c); return this;
   };
   P.line = function (x0, y0, x1, y1, c, th) {
+    if (this.sm) { this._sline(x0, y0, x1, y1, rgba(c), th || 1); return this; }
     c = rgba(c); th = th || 1;
     var n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1), r = th / 2;
     for (var i = 0; i <= n; i++) {
@@ -188,6 +221,7 @@
     return this;
   };
   P._disc = function (cx, cy, r, c) {
+    if (this.sm) { this._sdisc(cx, cy, r, c); return; }
     if (r < 1) { this._p(cx, cy, c); return; }
     var r2 = r * r, x0 = Math.floor(cx - r), x1 = Math.ceil(cx + r), y0 = Math.floor(cy - r), y1 = Math.ceil(cy + r);
     for (var y = y0; y <= y1; y++) {
@@ -200,6 +234,7 @@
   };
   P.circle = function (cx, cy, r, c) { this._disc(cx, cy, r, rgba(c)); return this; };
   P.ring = function (cx, cy, r, c, th) {
+    if (this.sm) { this._sring(cx, cy, r, rgba(c), th || 1); return this; }
     c = rgba(c); th = th || 1;
     var ro = r + 0.5, ri = Math.max(0, r - th + 0.5);
     for (var y = Math.floor(cy - ro); y <= Math.ceil(cy + ro); y++)
@@ -210,6 +245,7 @@
     return this;
   };
   P.ellipse = function (cx, cy, rx, ry, c, rot) {
+    if (this.sm) { this._sellipse(cx, cy, rx, ry, rgba(c), rot || 0); return this; }
     c = rgba(c); rot = rot || 0;
     var cs = Math.cos(rot), sn = Math.sin(rot), R = Math.max(rx, ry) + 1;
     for (var y = Math.floor(cy - R); y <= Math.ceil(cy + R); y++)
@@ -221,6 +257,7 @@
     return this;
   };
   P.poly = function (pts, c) {
+    if (this.sm) return this._spoly(pts, rgba(c));
     c = rgba(c);
     var minY = Infinity, maxY = -Infinity, i;
     for (i = 0; i < pts.length; i++) { minY = Math.min(minY, pts[i][1]); maxY = Math.max(maxY, pts[i][1]); }
@@ -238,6 +275,7 @@
   };
   /* gradient có dither Bayer: colors = mảng màu; o.dir 'v'|'h'|'r'; o.levels số bậc */
   P.grad = function (x, y, w, h, colors, o) {
+    if (this.sm) return this._sgrad(x, y, w, h, colors, o);
     o = o || {}; var dir = o.dir || 'v', L = o.levels || 6, dith = o.dither !== false;
     x = Math.floor(x); y = Math.floor(y);
     for (var j = 0; j < h; j++) for (var i = 0; i < w; i++) {
@@ -253,6 +291,10 @@
   };
   P.vgrad = function (x, y, w, h, c1, c2, o) { return this.grad(x, y, w, h, [c1, c2], o); };
   P.dither = function (x, y, w, h, c, amount) {
+    if (this.sm) {
+      var sc = rgba(c);
+      return this._srect(x, y, w, h, [sc[0], sc[1], sc[2], sc[3] * clamp(amount === undefined ? 0.5 : amount, 0, 1)]);
+    }
     c = rgba(c); x = Math.floor(x); y = Math.floor(y);
     for (var j = 0; j < h; j++) for (var i = 0; i < w; i++)
       if (amount > BAYER[((j + y) & 3) * 4 + ((i + x) & 3)]) this._p(x + i, y + j, c);
@@ -261,6 +303,7 @@
   /* ánh sáng phát quang cộng dồn (additive), steps>0 => bậc sáng kiểu pixel */
   P.glow = function (cx, cy, r, c, intensity, steps) {
     c = rgba(c); intensity = intensity === undefined ? 1 : intensity; steps = steps === undefined ? 5 : steps;
+    if (this.sm) return this._sglow(cx, cy, r, c, intensity);
     var old = this.blend; this.blend = 'add';
     for (var y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++)
       for (var x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
@@ -294,6 +337,24 @@
     var palc = {}, ch;
     for (ch in pal) palc[ch] = rgba(pal[ch]);
     var solid = o.solid ? rgba(o.solid) : null, tint = o.tint ? [rgba(o.tint[0]), o.tint[1]] : null, al = o.alpha === undefined ? 1 : o.alpha;
+    if (this.sm) {
+      /* chế độ mượt: duyệt điểm ảnh thiết bị, mỗi ô sprite thành khối k×k (vẫn nét kiểu pixel) */
+      var kk = this.k, cx0 = x + this.ox, cy0 = y + this.oy;
+      var DX0 = Math.max(0, Math.floor((cx0 - rad) * kk)), DX1 = Math.min(this.W - 1, Math.ceil((cx0 + rad) * kk));
+      var DY0 = Math.max(0, Math.floor((cy0 - rad) * kk)), DY1 = Math.min(this.H - 1, Math.ceil((cy0 + rad) * kk));
+      for (var DY = DY0; DY <= DY1; DY++) for (var DX = DX0; DX <= DX1; DX++) {
+        var sdx = (DX + 0.5) / kk - cx0, sdy = (DY + 0.5) / kk - cy0;
+        var su = (cs * sdx + sn * sdy) / s, sv = (-sn * sdx + cs * sdy) / s;
+        var sgx = Math.floor(fx * su + ax), sgy = Math.floor(fy * sv + ay);
+        if (sgx < 0 || sgy < 0 || sgy >= H || sgx >= grid[sgy].length) continue;
+        var scol = palc[grid[sgy][sgx]];
+        if (!scol || scol[3] === 0) continue;
+        if (solid) scol = solid;
+        else if (tint) scol = mix(scol, tint[0], tint[1]);
+        this._q(DX, DY, scol[0], scol[1], scol[2], scol[3] * al);
+      }
+      return this;
+    }
     var X0 = Math.max(Math.floor(x - rad), -this.ox - 1), X1 = Math.min(Math.ceil(x + rad), this.w - this.ox);
     var Y0 = Math.max(Math.floor(y - rad), -this.oy - 1), Y1 = Math.min(Math.ceil(y + rad), this.h - this.oy);
     for (var Y = Y0; Y <= Y1; Y++) for (var X = X0; X <= X1; X++) {
@@ -316,6 +377,9 @@
     o = o || {};
     var n = pts.length, rp = (o.ramp || ['#1b4332', '#2d6a4f', '#52b788', '#b7e4c7']).map(rgba);
     var lx = (o.light || [-0.3, -0.9])[0], ly = (o.light || [-0.3, -0.9])[1], ll = Math.hypot(lx, ly) || 1; lx /= ll; ly /= ll;
+    /* chế độ mượt: chia nhỏ dải màu (x3) để khối tròn trơn, không còn bậc thang */
+    var sub = this.sm ? 3 : 1, nl = (rp.length - 1) * sub + 1, lv = rp, jj;
+    if (sub > 1) { lv = []; for (jj = 0; jj < nl; jj++) lv.push(ramp(rp, jj / (nl - 1))); }
     for (var i = 0; i < n; i++) {
       var t = n > 1 ? i / (n - 1) : 0;
       var r = typeof o.radius === 'function' ? o.radius(t, i) : (o.r0 === undefined ? 3 : o.r0) + ((o.r1 === undefined ? 3 : o.r1) - (o.r0 === undefined ? 3 : o.r0)) * t;
@@ -329,10 +393,10 @@
           [pts[i][0] + nx * (r + sl) - tx / tl * 1.5, pts[i][1] + ny * (r + sl) - ty / tl * 1.5]], o.spikes.color || '#ffb703');
       }
       this._disc(pts[i][0], pts[i][1], r, rp[0]);
-      for (var k = 1; k < rp.length; k++) {
-        var rr = r * (1 - 0.24 * k);
+      for (var k = 1; k < nl; k++) {
+        var kf = k / sub, rr = r * (1 - 0.24 * kf);
         if (rr < 0.6) break;
-        this._disc(pts[i][0] + lx * r * 0.2 * k, pts[i][1] + ly * r * 0.2 * k, rr, rp[k]);
+        this._disc(pts[i][0] + lx * r * 0.2 * kf, pts[i][1] + ly * r * 0.2 * kf, rr, lv[k]);
       }
     }
     return this;
@@ -368,24 +432,190 @@
     });
     this.blend = old; return this;
   };
-  /* ---------- Hậu kỳ ---------- */
+  /* ---------- Chế độ mượt (smooth): rasterizer có khử răng cưa, toạ độ logic * k ---------- */
+  P._sdisc = function (cx, cy, r, c) {
+    var k = this.k, X = (cx + this.ox) * k, Y = (cy + this.oy) * k, R = Math.max(0.35, r * k);
+    var x0 = Math.max(0, Math.floor(X - R - 1)), x1 = Math.min(this.W - 1, Math.ceil(X + R + 1));
+    var y0 = Math.max(0, Math.floor(Y - R - 1)), y1 = Math.min(this.H - 1, Math.ceil(Y + R + 1));
+    for (var y = y0; y <= y1; y++) {
+      var dy = y + 0.5 - Y;
+      for (var x = x0; x <= x1; x++) {
+        var dx = x + 0.5 - X, cov = R - Math.sqrt(dx * dx + dy * dy) + 0.5;
+        if (cov <= 0) continue;
+        this._q(x, y, c[0], c[1], c[2], c[3] * (cov > 1 ? 1 : cov));
+      }
+    }
+  };
+  P._srect = function (x, y, w, h, c) {
+    var k = this.k, x0 = (x + this.ox) * k, y0 = (y + this.oy) * k, x1 = x0 + w * k, y1 = y0 + h * k;
+    var ix0 = Math.max(0, Math.floor(x0)), iy0 = Math.max(0, Math.floor(y0));
+    var ix1 = Math.min(this.W - 1, Math.ceil(x1) - 1), iy1 = Math.min(this.H - 1, Math.ceil(y1) - 1);
+    for (var j = iy0; j <= iy1; j++) {
+      var cy = Math.min(j + 1, y1) - Math.max(j, y0);
+      if (cy <= 0) continue;
+      for (var i = ix0; i <= ix1; i++) {
+        var cx = Math.min(i + 1, x1) - Math.max(i, x0);
+        if (cx <= 0) continue;
+        this._q(i, j, c[0], c[1], c[2], c[3] * cx * cy);
+      }
+    }
+    return this;
+  };
+  P._sline = function (x0, y0, x1, y1, c, th) {
+    var k = this.k, ox = this.ox, oy = this.oy;
+    var ax = (x0 + ox + 0.5) * k, ay = (y0 + oy + 0.5) * k, bx = (x1 + ox + 0.5) * k, by = (y1 + oy + 0.5) * k;
+    var R = Math.max(0.35, th * k / 2), vx = bx - ax, vy = by - ay, l2 = vx * vx + vy * vy;
+    var xa = Math.max(0, Math.floor(Math.min(ax, bx) - R - 1)), xb = Math.min(this.W - 1, Math.ceil(Math.max(ax, bx) + R + 1));
+    var ya = Math.max(0, Math.floor(Math.min(ay, by) - R - 1)), yb = Math.min(this.H - 1, Math.ceil(Math.max(ay, by) + R + 1));
+    for (var y = ya; y <= yb; y++) for (var x = xa; x <= xb; x++) {
+      var px = x + 0.5 - ax, py = y + 0.5 - ay;
+      var t = l2 > 0 ? (px * vx + py * vy) / l2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      var dx = px - vx * t, dy = py - vy * t, cov = R - Math.sqrt(dx * dx + dy * dy) + 0.5;
+      if (cov <= 0) continue;
+      this._q(x, y, c[0], c[1], c[2], c[3] * (cov > 1 ? 1 : cov));
+    }
+  };
+  P._sring = function (cx, cy, r, c, th) {
+    var k = this.k, X = (cx + this.ox) * k, Y = (cy + this.oy) * k, T = th * k, half = T / 2, Rm = (r + 0.5) * k - half;
+    var ro = Rm + half + 1;
+    var x0 = Math.max(0, Math.floor(X - ro)), x1 = Math.min(this.W - 1, Math.ceil(X + ro));
+    var y0 = Math.max(0, Math.floor(Y - ro)), y1 = Math.min(this.H - 1, Math.ceil(Y + ro));
+    for (var y = y0; y <= y1; y++) for (var x = x0; x <= x1; x++) {
+      var dx = x + 0.5 - X, dy = y + 0.5 - Y, cov = half - Math.abs(Math.sqrt(dx * dx + dy * dy) - Rm) + 0.5;
+      if (cov <= 0) continue;
+      this._q(x, y, c[0], c[1], c[2], c[3] * (cov > 1 ? 1 : cov));
+    }
+  };
+  P._sellipse = function (cx, cy, rx, ry, c, rot) {
+    var k = this.k, X = (cx + this.ox) * k, Y = (cy + this.oy) * k, RX = Math.max(0.3, rx * k), RY = Math.max(0.3, ry * k);
+    var cs = Math.cos(rot), sn = Math.sin(rot), R = Math.max(RX, RY) + 1;
+    var x0 = Math.max(0, Math.floor(X - R)), x1 = Math.min(this.W - 1, Math.ceil(X + R));
+    var y0 = Math.max(0, Math.floor(Y - R)), y1 = Math.min(this.H - 1, Math.ceil(Y + R));
+    for (var y = y0; y <= y1; y++) for (var x = x0; x <= x1; x++) {
+      var dx = x + 0.5 - X, dy = y + 0.5 - Y;
+      var u = (dx * cs + dy * sn) / RX, v = (-dx * sn + dy * cs) / RY, f = Math.sqrt(u * u + v * v), cov;
+      if (f < 1e-6) cov = 1;
+      else {
+        var gr = Math.sqrt(u * u / (RX * RX) + v * v / (RY * RY)) / f;
+        cov = 0.5 - (f - 1) / gr;
+      }
+      if (cov <= 0) continue;
+      this._q(x, y, c[0], c[1], c[2], c[3] * (cov > 1 ? 1 : cov));
+    }
+  };
+  /* đa giác khử răng cưa: lấy mẫu 4 vạch ngang mỗi hàng, độ phủ ngang tính chính xác */
+  P._spoly = function (pts, c) {
+    var k = this.k, n = pts.length, i, Q = [];
+    if (n < 3) return this;
+    var minY = 1e9, maxY = -1e9, minX = 1e9, maxX = -1e9;
+    for (i = 0; i < n; i++) {
+      var X = (pts[i][0] + this.ox) * k, Y = (pts[i][1] + this.oy) * k;
+      Q.push([X, Y]);
+      if (Y < minY) minY = Y; if (Y > maxY) maxY = Y; if (X < minX) minX = X; if (X > maxX) maxX = X;
+    }
+    var y0 = Math.max(0, Math.floor(minY)), y1 = Math.min(this.H - 1, Math.ceil(maxY));
+    var bx0 = Math.max(0, Math.floor(minX)), bx1 = Math.min(this.W - 1, Math.ceil(maxX));
+    if (bx1 < bx0 || y1 < y0) return this;
+    var SS = 4, row = new Float32Array(bx1 - bx0 + 2);
+    for (var y = y0; y <= y1; y++) {
+      row.fill(0);
+      var any = false;
+      for (var s = 0; s < SS; s++) {
+        var yy = y + (s + 0.5) / SS, xs = [];
+        for (i = 0; i < n; i++) {
+          var a = Q[i], b = Q[(i + 1) % n];
+          if ((a[1] <= yy && b[1] > yy) || (b[1] <= yy && a[1] > yy)) xs.push(a[0] + (yy - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
+        }
+        if (xs.length < 2) continue;
+        xs.sort(function (p, q) { return p - q; });
+        for (i = 0; i + 1 < xs.length; i += 2) {
+          var xa = Math.max(xs[i], bx0), xb = Math.min(xs[i + 1], bx1 + 1);
+          if (xb <= xa) continue;
+          any = true;
+          var pa = Math.floor(xa), pb = Math.min(bx1, Math.ceil(xb) - 1);
+          for (var px = pa; px <= pb; px++) {
+            var ov = Math.min(px + 1, xb) - Math.max(px, xa);
+            if (ov > 0) row[px - bx0] += ov / SS;
+          }
+        }
+      }
+      if (!any) continue;
+      for (var q = 0; q <= bx1 - bx0; q++) {
+        var cv = row[q];
+        if (cv > 0.003) this._q(bx0 + q, y, c[0], c[1], c[2], c[3] * (cv > 1 ? 1 : cv));
+      }
+    }
+    return this;
+  };
+  /* gradient liên tục (không dither). Muốn bậc rõ: truyền {dither:false, levels:n} */
+  P._sgrad = function (x, y, w, h, colors, o) {
+    o = o || {};
+    var dir = o.dir || 'v', L = o.levels || 6, quant = o.dither === false, i;
+    var lut = [];
+    for (i = 0; i < 256; i++) lut.push(ramp(colors, i / 255));
+    var k = this.k, xs = (x + this.ox) * k, ys = (y + this.oy) * k, Wd = w * k, Hd = h * k;
+    var px0 = Math.max(0, Math.floor(xs)), py0 = Math.max(0, Math.floor(ys));
+    var px1 = Math.min(this.W, Math.ceil(xs + Wd)), py1 = Math.min(this.H, Math.ceil(ys + Hd));
+    for (var py = py0; py < py1; py++) for (var px = px0; px < px1; px++) {
+      var t;
+      if (dir === 'v') t = (py + 0.5 - ys) / Hd;
+      else if (dir === 'h') t = (px + 0.5 - xs) / Wd;
+      else t = Math.sqrt(Math.pow((px + 0.5 - xs - Wd / 2) / (Wd / 2), 2) + Math.pow((py + 0.5 - ys - Hd / 2) / (Hd / 2), 2));
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      if (quant) t = Math.round(t * (L - 1)) / (L - 1);
+      var col = lut[Math.round(t * 255)];
+      this._q(px, py, col[0], col[1], col[2], col[3]);
+    }
+    return this;
+  };
+  P._sglow = function (cx, cy, r, c, intensity) {
+    var k = this.k, X = (cx + this.ox) * k, Y = (cy + this.oy) * k, R = r * k, old = this.blend;
+    this.blend = 'add';
+    var x0 = Math.max(0, Math.floor(X - R)), x1 = Math.min(this.W - 1, Math.ceil(X + R));
+    var y0 = Math.max(0, Math.floor(Y - R)), y1 = Math.min(this.H - 1, Math.ceil(Y + R));
+    for (var y = y0; y <= y1; y++) for (var x = x0; x <= x1; x++) {
+      var d = Math.sqrt(Math.pow(x + 0.5 - X, 2) + Math.pow(y + 0.5 - Y, 2)) / R;
+      if (d >= 1) continue;
+      var v = 1 - d; v *= v;
+      this._q(x, y, c[0], c[1], c[2], clamp(v * intensity * c[3], 0, 255));
+    }
+    this.blend = old;
+    return this;
+  };
+
+  /* ---------- Hậu kỳ (làm việc trên bộ đệm thiết bị W×H) ---------- */
   P.bloom = function (threshold, radius, strength) {
-    threshold = threshold === undefined ? 190 : threshold; radius = radius || 3; strength = strength === undefined ? 0.6 : strength;
-    var w = this.w, h = this.h, d = this.data, n = w * h, a = new Float32Array(n * 3), b = new Float32Array(n * 3), i, j, c, k;
+    threshold = threshold === undefined ? 190 : threshold; strength = strength === undefined ? 0.6 : strength;
+    radius = Math.max(1, Math.round((radius || 3) * this.k));
+    var w = this.W, h = this.H, d = this.data, n = w * h, a = new Float32Array(n * 3), b = new Float32Array(n * 3), i, c, x, y, s, add, rem;
+    var win = 2 * radius + 1;
     for (i = 0; i < n; i++) {
       var lum = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
       if (lum > threshold) { var wgt = (lum - threshold) / (255 - threshold + 1); a[i * 3] = d[i * 4] * wgt; a[i * 3 + 1] = d[i * 4 + 1] * wgt; a[i * 3 + 2] = d[i * 4 + 2] * wgt; }
     }
     for (var pass = 0; pass < 2; pass++) {
-      for (j = 0; j < h; j++) for (i = 0; i < w; i++) for (c = 0; c < 3; c++) {
-        var s = 0, cnt = 0;
-        for (k = -radius; k <= radius; k++) { var xx = i + k; if (xx >= 0 && xx < w) { s += a[(j * w + xx) * 3 + c]; cnt++; } }
-        b[(j * w + i) * 3 + c] = s / (2 * radius + 1);
+      /* làm mờ ngang a -> b bằng tổng trượt (O(n)) */
+      for (y = 0; y < h; y++) for (c = 0; c < 3; c++) {
+        var base = y * w; s = 0;
+        for (x = 0; x <= radius && x < w; x++) s += a[(base + x) * 3 + c];
+        for (x = 0; x < w; x++) {
+          b[(base + x) * 3 + c] = s / win;
+          add = x + radius + 1; rem = x - radius;
+          if (add < w) s += a[(base + add) * 3 + c];
+          if (rem >= 0) s -= a[(base + rem) * 3 + c];
+        }
       }
-      for (j = 0; j < h; j++) for (i = 0; i < w; i++) for (c = 0; c < 3; c++) {
-        var s2 = 0;
-        for (k = -radius; k <= radius; k++) { var yy = j + k; if (yy >= 0 && yy < h) s2 += b[(yy * w + i) * 3 + c]; }
-        a[(j * w + i) * 3 + c] = s2 / (2 * radius + 1);
+      /* làm mờ dọc b -> a */
+      for (x = 0; x < w; x++) for (c = 0; c < 3; c++) {
+        s = 0;
+        for (y = 0; y <= radius && y < h; y++) s += b[(y * w + x) * 3 + c];
+        for (y = 0; y < h; y++) {
+          a[(y * w + x) * 3 + c] = s / win;
+          add = y + radius + 1; rem = y - radius;
+          if (add < h) s += b[(add * w + x) * 3 + c];
+          if (rem >= 0) s -= b[(rem * w + x) * 3 + c];
+        }
       }
     }
     for (i = 0; i < n; i++) for (c = 0; c < 3; c++) d[i * 4 + c] += a[i * 3 + c] * strength * 2.2;
@@ -393,7 +623,7 @@
   };
   P.vignette = function (strength) {
     strength = strength === undefined ? 0.4 : strength;
-    var w = this.w, h = this.h, d = this.data;
+    var w = this.W, h = this.H, d = this.data;
     for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) {
       var dd = Math.hypot((x + 0.5) / w - 0.5, (y + 0.5) / h - 0.5) / 0.7071;
       var f = 1 - strength * sm(clamp((dd - 0.35) / 0.75, 0, 1)), i = (y * w + x) * 4;
@@ -403,8 +633,11 @@
   };
   P.scanlines = function (strength) {
     strength = strength === undefined ? 0.15 : strength;
-    for (var y = 1; y < this.h; y += 2) for (var x = 0; x < this.w; x++) {
-      var i = (y * this.w + x) * 4; this.data[i] *= 1 - strength; this.data[i + 1] *= 1 - strength; this.data[i + 2] *= 1 - strength;
+    for (var y = 0; y < this.H; y++) {
+      if ((Math.floor(y / this.k) & 1) === 0) continue;
+      for (var x = 0; x < this.W; x++) {
+        var i = (y * this.W + x) * 4; this.data[i] *= 1 - strength; this.data[i + 1] *= 1 - strength; this.data[i + 2] *= 1 - strength;
+      }
     }
     return this;
   };
@@ -454,11 +687,27 @@
     var shadowVals = SHADOW.map(function () { return undefined; });
     var res = fn.apply(undefined, vals.concat(shadowVals));
     if (ov) { if (ov.fps) meta.fps = ov.fps; if (ov.scale) meta.scale = ov.scale; }
+    /* kiểu vẽ: meta.smooth (hoặc meta.style === 'smooth') do code quyết định; app có thể ép bằng ov.style = 'pixel' | 'smooth' */
+    var smooth = !!(meta.smooth || meta.style === 'smooth');
+    if (ov && ov.style === 'smooth') smooth = true;
+    if (ov && ov.style === 'pixel') smooth = false;
     if (!res.draw) throw new Error('Thiếu hàm draw(g, t, f). Code phải có: function draw(g, t, f) { ... }');
     meta.w = clamp(meta.w | 0, 8, 512); meta.h = clamp(meta.h | 0, 8, 512);
     meta.fps = clamp(meta.fps || 12, 1, 60); meta.frames = clamp(meta.frames | 0, 1, 600);
     meta.scale = clamp(meta.scale | 0 || 1, 1, 16);
-    var g = new Gfx(meta.w, meta.h);
+    /* chế độ mượt: k = hệ số độ phân giải thật (w*k × h*k). Giới hạn bộ nhớ ~200MB cho toàn bộ khung. */
+    var k = 1;
+    meta.note = '';
+    if (smooth) {
+      k = meta.scale;
+      var want = k;
+      while (k > 1 && meta.frames * (meta.w * k) * (meta.h * k) * 4 > 200e6) k--;
+      if (k < want) meta.note = 'Chế độ mượt: giảm độ phân giải xuất xuống ×' + k + ' để đỡ tốn bộ nhớ (giảm số khung hoặc w/h để nét hơn).';
+    }
+    meta.smooth = smooth; meta.k = k;
+    meta.ow = meta.w * k; meta.oh = meta.h * k;          /* kích thước ảnh thật của mỗi khung */
+    meta.exportScale = smooth ? 1 : meta.scale;          /* hệ số phóng nearest khi xuất (pixel) */
+    var g = new Gfx(meta.w, meta.h, k, smooth);
     g.fps = meta.fps; g.frames = meta.frames; g.duration = meta.frames / meta.fps;
     var inited = false;
     return {

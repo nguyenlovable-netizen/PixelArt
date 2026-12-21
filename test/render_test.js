@@ -10,7 +10,7 @@ const t0 = Date.now(), frames = [];
 for (let f = 0; f < m.frames; f++) frames.push(sc.frame(f));
 console.log('render ms', Date.now() - t0);
 const t1 = Date.now();
-const gif = GIF.encodeGIF(frames, m.w, m.h, { fps: m.fps, scale: m.scale });
+const gif = GIF.encodeGIF(frames, m.ow, m.oh, { fps: m.fps, scale: m.exportScale });
 console.log('gif bytes', gif.length, 'ms', Date.now() - t1);
 fs.mkdirSync(out, { recursive: true });
 const base = path.basename(file, '.js');

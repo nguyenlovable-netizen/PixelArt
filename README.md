@@ -10,6 +10,11 @@ App Android (Kotlin + WebView) để **render pixel art động bằng code do A
    - Ảnh & GIF → `Pictures/PixelArt`, video → `Movies/PixelArt`, code → `Download/PixelArt`.
 5. **💾 Lưu code này vào dự án** để mở lại sau. **⟳ Cập nhật** kiểm tra bản mới từ GitHub.
 
+## Hai kiểu vẽ: Pixel và Mượt
+- **Pixel** (mặc định): mỗi ô logic = 1 điểm ảnh, xuất ra phóng nearest-neighbor → nét pixel art.
+- **Mượt**: thêm `smooth: true` vào `meta({...})` (hoặc bấm “Mượt” trong app) → vẽ thẳng ở độ phân giải w·scale × h·scale với khử răng cưa, gradient/glow liên tục.
+- Giao diện kiểu iOS: tab Code / Xuất / Dự án, ô chọn “Theo code | Pixel nét | Mượt”.
+
 ## Build APK (GitHub Actions)
 Mỗi lần push lên nhánh `main`, workflow `.github/workflows/build.yml` tự build, ký và tạo **Release** `build-<số>` chứa `PixelArt.apk` + `version.json`.
 Tải APK mới nhất: https://github.com/nguyenlovable-netizen/PixelArt/releases/latest/download/PixelArt.apk

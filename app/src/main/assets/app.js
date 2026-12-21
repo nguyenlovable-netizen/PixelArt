@@ -51,20 +51,31 @@
   function blobToBytes(blob) { return blob.arrayBuffer().then(function (b) { return new Uint8Array(b); }); }
 
   /* ---------- render ---------- */
+  /* Vẽ 1 khung RGBA lên canvas. Dùng createImageData + data.set (chạy được mọi WebView, không dùng new ImageData(arr,w,h)). */
+  function putFrame(c2d, frame, w, h, dx, dy) {
+    var id = c2d.createImageData(w, h);
+    id.data.set(frame);
+    c2d.putImageData(id, dx || 0, dy || 0);
+  }
+  var styleMode = 'auto';
   function overrides() {
     var sc = parseInt($('inScale').value, 10), fp = parseFloat($('inFps').value);
-    return { scale: sc > 0 ? sc : 0, fps: fp > 0 ? fp : 0 };
+    return { scale: sc > 0 ? sc : 0, fps: fp > 0 ? fp : 0, style: styleMode };
   }
   function fitCanvas() {
     if (!meta) return;
-    var maxW = Math.min(document.body.clientWidth - 26, 700);
-    var s = Math.max(1, Math.min(meta.scale, Math.floor(maxW / meta.w) || 1));
-    cv.style.width = (meta.w * s) + 'px';
+    var stage = $('stage');
+    var maxW = Math.max(120, (stage.clientWidth || document.body.clientWidth - 32));
+    if (meta.smooth) { cv.style.width = maxW + 'px'; return; }
+    /* pixel: phóng nguyên số theo điểm ảnh THIẾT BỊ để mọi ô pixel đều đặn, nét tuyệt đối */
+    var dpr = window.devicePixelRatio || 1;
+    var sd = Math.floor(maxW * dpr / meta.ow);
+    cv.style.width = (sd >= 1 ? (meta.ow * sd / dpr) : maxW) + 'px';
   }
   function showFrame(i) {
     if (!frames.length) return;
     curFrame = i % frames.length;
-    ctx.putImageData(new ImageData(frames[curFrame], meta.w, meta.h), 0, 0);
+    putFrame(ctx, frames[curFrame], meta.ow, meta.oh, 0, 0);
   }
   function loop(now) {
     if (!playing) return;
@@ -72,8 +83,9 @@
     if (idx !== curFrame) showFrame(idx);
     rafId = requestAnimationFrame(loop);
   }
-  function play() { if (!frames.length) return; playing = true; playT0 = performance.now() - curFrame / meta.fps * 1000; cancelAnimationFrame(rafId); rafId = requestAnimationFrame(loop); }
-  function pause() { playing = false; cancelAnimationFrame(rafId); }
+  function syncPlayBtn() { $('btnPlay').classList.toggle('paused', !playing); }
+  function play() { if (!frames.length) return; playing = true; syncPlayBtn(); playT0 = performance.now() - curFrame / meta.fps * 1000; cancelAnimationFrame(rafId); rafId = requestAnimationFrame(loop); }
+  function pause() { playing = false; cancelAnimationFrame(rafId); syncPlayBtn(); }
 
   async function doRender() {
     if (busy) return;
@@ -82,14 +94,15 @@
       say('Đang biên dịch code...'); progress(0);
       scene = PX.compile($('code').value, overrides());
       meta = scene.meta; frames = [];
-      cv.width = meta.w; cv.height = meta.h; fitCanvas();
+      cv.width = meta.ow; cv.height = meta.oh; cv.className = meta.smooth ? 'smooth' : ''; fitCanvas();
+      $('chipInfo').textContent = meta.w + '×' + meta.h + (meta.smooth ? ' · Mượt ×' + meta.k : ' · Pixel ×' + meta.scale) + ' · ' + meta.frames + ' khung · ' + meta.fps + 'fps';
       var t0 = performance.now();
       for (var f = 0; f < meta.frames; f++) {
         frames.push(scene.frame(f));
         if (f % 3 === 2) { progress((f + 1) / meta.frames); say('Đang render ' + (f + 1) + '/' + meta.frames + '...'); await sleep(0); }
       }
       progress(1); curFrame = 0; showFrame(0); play();
-      say('Xong: ' + meta.w + '×' + meta.h + ', ' + meta.frames + ' khung @' + meta.fps + 'fps, phóng ×' + meta.scale + ' (' + Math.round(performance.now() - t0) + ' ms)', 'ok');
+      say('Xong: ' + meta.w + '×' + meta.h + (meta.smooth ? ' (mượt, ảnh thật ' + meta.ow + '×' + meta.oh + ')' : ' (pixel, phóng ×' + meta.scale + ')') + ', ' + meta.frames + ' khung @' + meta.fps + 'fps · ' + Math.round(performance.now() - t0) + ' ms' + (meta.note ? '\n' + meta.note : ''), 'ok');
     } catch (e) {
       lastErr = (e && e.message) ? e.message : String(e);
       say('LỖI: ' + lastErr + '\n(Chạm vào đây để copy lỗi, dán lại cho AI sửa)', 'err');
@@ -101,9 +114,10 @@
   /* ---------- xuất ---------- */
   function need() { if (!frames.length) { say('Hãy Render trước đã.', 'err'); return false; } return true; }
   function scaledCanvas(i, s) {
-    var c = document.createElement('canvas'); c.width = meta.w * s; c.height = meta.h * s;
-    var small = document.createElement('canvas'); small.width = meta.w; small.height = meta.h;
-    small.getContext('2d').putImageData(new ImageData(frames[i], meta.w, meta.h), 0, 0);
+    var small = document.createElement('canvas'); small.width = meta.ow; small.height = meta.oh;
+    putFrame(small.getContext('2d'), frames[i], meta.ow, meta.oh, 0, 0);
+    if (s <= 1) return small;
+    var c = document.createElement('canvas'); c.width = meta.ow * s; c.height = meta.oh * s;
     var x = c.getContext('2d'); x.imageSmoothingEnabled = false; x.drawImage(small, 0, 0, c.width, c.height);
     return c;
   }
@@ -117,20 +131,20 @@
       progress(0);
       if (fmt === 'gif') {
         say('Đang mã hoá GIF...'); await sleep(20);
-        var bytes = GIFENC.encodeGIF(frames, meta.w, meta.h, { fps: meta.fps, scale: meta.scale, onProgress: function (p) { progress(p * 0.9); } });
+        var bytes = GIFENC.encodeGIF(frames, meta.ow, meta.oh, { fps: meta.fps, scale: meta.exportScale, onProgress: function (p) { progress(p * 0.9); } });
         where = await saveBytes(base + '.gif', 'image/gif', bytes);
         say('Đã lưu GIF (' + (bytes.length / 1024 | 0) + ' KB)\n' + where, 'ok');
       } else if (fmt === 'png') {
-        var pb = await canvasPng(scaledCanvas(curFrame, meta.scale));
+        var pb = await canvasPng(scaledCanvas(curFrame, meta.exportScale));
         where = await saveBytes(base + '.png', 'image/png', pb);
         say('Đã lưu PNG\n' + where, 'ok');
       } else if (fmt === 'sheet') {
         var cols = Math.min(frames.length, 8), rows = Math.ceil(frames.length / cols);
-        var sh = document.createElement('canvas'); sh.width = cols * meta.w; sh.height = rows * meta.h;
+        var sh = document.createElement('canvas'); sh.width = cols * meta.ow; sh.height = rows * meta.oh;
         var sx = sh.getContext('2d');
-        for (var i = 0; i < frames.length; i++) sx.putImageData(new ImageData(frames[i], meta.w, meta.h), (i % cols) * meta.w, Math.floor(i / cols) * meta.h);
+        for (var i = 0; i < frames.length; i++) putFrame(sx, frames[i], meta.ow, meta.oh, (i % cols) * meta.ow, Math.floor(i / cols) * meta.oh);
         where = await saveBytes(base + '_sheet_' + cols + 'x' + rows + '.png', 'image/png', await canvasPng(sh));
-        say('Đã lưu sprite sheet ' + cols + '×' + rows + ' khung (' + meta.w + '×' + meta.h + ' mỗi khung)\n' + where, 'ok');
+        say('Đã lưu sprite sheet ' + cols + '×' + rows + ' khung (' + meta.ow + '×' + meta.oh + ' mỗi khung)\n' + where, 'ok');
       } else if (fmt === 'js') {
         where = await saveBytes(base + '.js', 'text/javascript', new TextEncoder().encode($('code').value));
         say('Đã lưu code\n' + where, 'ok');
@@ -143,17 +157,17 @@
 
   async function exportVideo(base) {
     if (typeof MediaRecorder === 'undefined') throw new Error('WebView này không hỗ trợ MediaRecorder. Hãy dùng GIF hoặc cập nhật Android System WebView.');
-    var loops = parseInt($('selLoops').value, 10) || 1, s = meta.scale;
-    var W = meta.w * s, H = meta.h * s; W -= W % 2; H -= H % 2;
+    var loops = parseInt($('selLoops').value, 10) || 1, s = meta.exportScale;
+    var W = meta.ow * s, H = meta.oh * s; W -= W % 2; H -= H % 2;
     var out = document.createElement('canvas'); out.width = W; out.height = H;
-    var x = out.getContext('2d'); x.imageSmoothingEnabled = false;
+    var x = out.getContext('2d'); x.imageSmoothingEnabled = !!meta.smooth;
     var types = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
     var type = types.filter(function (t) { return MediaRecorder.isTypeSupported(t); })[0];
     if (!type) throw new Error('Không có bộ mã hoá video nào. Hãy dùng GIF.');
     var ext = type.indexOf('mp4') >= 0 ? 'mp4' : 'webm';
-    var small = document.createElement('canvas'); small.width = meta.w; small.height = meta.h;
+    var small = document.createElement('canvas'); small.width = meta.ow; small.height = meta.oh;
     var sctx = small.getContext('2d');
-    function paint(i) { sctx.putImageData(new ImageData(frames[i], meta.w, meta.h), 0, 0); x.drawImage(small, 0, 0, W, H); }
+    function paint(i) { putFrame(sctx, frames[i], meta.ow, meta.oh, 0, 0); x.drawImage(small, 0, 0, W, H); }
     paint(0);
     var stream = out.captureStream(meta.fps), chunks = [];
     var rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 8000000 });
@@ -180,13 +194,16 @@
   function loadProjects() { try { return JSON.parse(safeGet('px_projects') || '[]'); } catch (e) { return []; } }
   function drawProjects() {
     var box = $('projects'), list = loadProjects(); box.innerHTML = '';
-    if (!list.length) { box.innerHTML = '<small>Chưa có dự án nào.</small>'; return; }
+    if (!list.length) { box.innerHTML = '<div class="empty">Chưa có dự án nào.<br>Lưu code hiện tại để mở lại sau.</div>'; return; }
     list.forEach(function (p, i) {
       var d = document.createElement('div'); d.className = 'proj';
-      var sp = document.createElement('span'); sp.textContent = p.name + '  · ' + new Date(p.ts).toLocaleDateString('vi-VN');
-      var o = document.createElement('button'); o.textContent = 'Mở';
-      o.onclick = function () { $('code').value = p.code; $('inName').value = p.name; safeSet('px_code', p.code); say('Đã mở "' + p.name + '". Bấm Render.'); window.scrollTo(0, 0); };
-      var x = document.createElement('button'); x.textContent = 'Xoá';
+      var sp = document.createElement('div'); sp.className = 'nm';
+      var nb = document.createElement('b'); nb.textContent = p.name;
+      var ns = document.createElement('small'); ns.textContent = new Date(p.ts).toLocaleDateString('vi-VN') + ' · ' + ((p.code || '').length) + ' ký tự';
+      sp.appendChild(nb); sp.appendChild(ns);
+      var o = document.createElement('button'); o.className = 'btn tint sm'; o.textContent = 'Mở';
+      o.onclick = function () { $('code').value = p.code; $('inName').value = p.name; safeSet('px_code', p.code); showTab('code'); say('Đã mở "' + p.name + '". Bấm Render.'); window.scrollTo(0, 0); };
+      var x = document.createElement('button'); x.className = 'btn danger sm'; x.textContent = 'Xoá';
       x.onclick = function () { if (confirm('Xoá "' + p.name + '"?')) { var l = loadProjects(); l.splice(i, 1); safeSet('px_projects', JSON.stringify(l)); drawProjects(); } };
       d.appendChild(sp); d.appendChild(o); d.appendChild(x); box.appendChild(d);
     });
@@ -206,7 +223,7 @@
     $('btnUpd').disabled = false; updInfo = r;
     if (r.error) { say('Không kiểm tra được cập nhật:\n' + r.log.join('\n'), 'err'); return; }
     if (r.hasUpdate) {
-      $('updBadge').style.display = 'inline';
+      $('updBadge').style.display = 'block';
       $('updTxt').textContent = 'Có bản mới: build ' + r.latest + ' (đang dùng ' + r.current + ').';
       $('upd').style.display = 'block';
     } else { $('updBadge').style.display = 'none'; say('Bạn đang dùng bản mới nhất (build ' + r.current + ').\nNguồn kiểm tra: ' + r.log.join(' | '), 'ok'); }
@@ -218,9 +235,30 @@
     $('btnUpd').disabled = true; say('Đang kiểm tra 3 nguồn cập nhật...'); NATIVE.checkUpdate();
   }
 
+  /* ---------- tab + kiểu vẽ ---------- */
+  function showTab(name) {
+    var tabs = document.querySelectorAll('.tab'), btns = document.querySelectorAll('.tabbar button'), i;
+    for (i = 0; i < tabs.length; i++) tabs[i].classList.toggle('on', tabs[i].id === 'tab-' + name);
+    for (i = 0; i < btns.length; i++) btns[i].classList.toggle('on', btns[i].getAttribute('data-tab') === name);
+    safeSet('px_tab', name);
+  }
+  function setStyle(v) {
+    styleMode = v;
+    var b = document.querySelectorAll('#segStyle button');
+    for (var i = 0; i < b.length; i++) b[i].classList.toggle('on', b[i].getAttribute('data-v') === v);
+    safeSet('px_style', v);
+  }
+
   /* ---------- khởi tạo ---------- */
   function init() {
-    $('ver').textContent = NATIVE ? 'build ' + NATIVE.version() : 'web';
+    $('ver').textContent = NATIVE ? 'Build ' + NATIVE.version() : 'Bản web';
+    var tb = document.querySelectorAll('.tabbar button');
+    for (var ti = 0; ti < tb.length; ti++) tb[ti].onclick = (function (b) { return function () { showTab(b.getAttribute('data-tab')); window.scrollTo(0, 0); }; })(tb[ti]);
+    var sb = document.querySelectorAll('#segStyle button');
+    for (var si = 0; si < sb.length; si++) sb[si].onclick = (function (b) { return function () { setStyle(b.getAttribute('data-v')); }; })(sb[si]);
+    setStyle(safeGet('px_style') || 'auto');
+    showTab(safeGet('px_tab') || 'code');
+    syncPlayBtn();
     var sel = $('selSample');
     (window.SAMPLES || []).forEach(function (s, i) { var o = document.createElement('option'); o.value = i; o.textContent = s.name; sel.appendChild(o); });
     var saved = safeGet('px_code');
