@@ -1,0 +1,51 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cài Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build APK release (ký bằng keystore trong repo)
+        run: gradle --no-daemon assembleRelease -PbuildNumber=${{ github.run_number }}
+
+      - name: Chuẩn bị file phát hành
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk out/PixelArt.apk
+          cat > out/version.json <<JSON
+          {"versionCode": ${{ github.run_number }}, "versionName": "1.0.${{ github.run_number }}", "apk": "https://github.com/${{ github.repository }}/releases/latest/download/PixelArt.apk"}
+          JSON
+          cat out/version.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PixelArt-apk
+          path: out/PixelArt.apk
+
+      - name: Tạo Release (để app và người khác tải APK)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" out/PixelArt.apk out/version.json \
+            --title "PixelArt build ${{ github.run_number }}" \
+            --notes "Bản build tự động số ${{ github.run_number }} từ commit ${{ github.sha }}" \
+            --latest
